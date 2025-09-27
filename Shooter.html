@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebXR + A-Frame — VR Shooter (VR Only)</title>
+  <script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #000; }
+    #ui { position: fixed; right: 12px; top: 12px; z-index: 10; color: white; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+    #ui .panel { background: rgba(0,0,0,0.35); padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div class="panel">Score: <span id="score">0</span></div>
+    <div class="panel">Targets alive: <span id="alive">0</span></div>
+  </div>
+
+  <a-scene background="color: #101020" embedded vr-mode-ui="enabled: true" renderer="antialias: true">
+
+    <!-- camera rig at proper VR height -->
+    <a-entity id="rig" position="0 1.6 0">
+      <a-entity id="camera" camera look-controls position="0 0 0">
+        <a-entity geometry="primitive: ring; radiusInner: 0.01; radiusOuter: 0.02" material="shader: flat; opacity: 0.9" position="0 0 -0.6"></a-entity>
+      </a-entity>
+
+      <!-- VR controllers -->
+      <a-entity id="leftHand" laser-controls="hand: left" raycaster="objects: .target" shoot-listener></a-entity>
+      <a-entity id="rightHand" laser-controls="hand: right" raycaster="objects: .target" shoot-listener></a-entity>
+    </a-entity>
+
+    <!-- floor and arena -->
+    <a-plane rotation="-90 0 0" width="40" height="40" color="#222" position="0 0 0"></a-plane>
+    <a-sky color="#081325"></a-sky>
+
+    <!-- lighting -->
+    <a-entity light="type: ambient; intensity: 0.7"></a-entity>
+    <a-entity light="type: directional; intensity: 0.9" position="2 4 1"></a-entity>
+
+    <!-- target spawner -->
+    <a-entity id="spawner" spawner="interval: 1200; max: 12"></a-entity>
+
+    <!-- intro text in VR space -->
+    <a-entity position="0 2 -2">
+      <a-text value="Shoot the targets! Pull the trigger." color="#fff" align="center" width="3.5"></a-text>
+    </a-entity>
+
+    <script>
+      // shooting component (VR controllers only)
+      AFRAME.registerComponent('shoot-listener', {
+        init: function () {
+          const el = this.el;
+          this.onTriggerDown = this.onTriggerDown.bind(this);
+          el.addEventListener('triggerdown', this.onTriggerDown);
+        },
+        onTriggerDown: function () {
+          const el = this.el;
+          const scene = el.sceneEl;
+          const rc = el.components['raycaster'];
+          let intersections = rc ? rc.intersections : [];
+
+          if (intersections && intersections.length > 0) {
+            const hit = intersections[0];
+            const objEl = hit.object.el;
+            if (objEl && objEl.classList.contains('target')) {
+              objEl.emit('got-shot', { from: el.id, point: hit.point });
+              const p = document.createElement('a-entity');
+              p.setAttribute('position', hit.point);
+              p.setAttribute('geometry', 'primitive: sphere; radius: 0.06');
+              p.setAttribute('material', 'color: #fff; shader: flat; opacity: 0.9');
+              scene.appendChild(p);
+              setTimeout(() => p.remove(), 250);
+            }
+          }
+        },
+        remove: function () {
+          this.el.removeEventListener('triggerdown', this.onTriggerDown);
+        }
+      });
+
+      // target behavior
+      AFRAME.registerComponent('target-behavior', {
+        schema: { speed: { type: 'number', default: 0.5 } },
+        init: function () {
+          this.direction = new THREE.Vector3((Math.random() - 0.5) * 0.3, (Math.random() - 0.1) * 0.1, 1);
+          this.el.addEventListener('got-shot', () => { this.die(); });
+        },
+        tick: function (t, dt) {
+          const move = this.direction.clone().multiplyScalar(this.data.speed * dt / 1000);
+          this.el.object3D.position.add(move);
+          const pos = this.el.object3D.position;
+          if (pos.z > 6 || Math.abs(pos.x) > 20 || pos.y < -4) {
+            this.el.remove();
+            updateAliveCount();
+          }
+        },
+        die: function () {
+          const scene = this.el.sceneEl;
+          const p = document.createElement('a-entity');
+          p.setAttribute('position', this.el.getAttribute('position'));
+          p.setAttribute('geometry', 'primitive: icosahedron; radius: 0.25');
+          p.setAttribute('material', 'color: #ffcc66; opacity: 0.95');
+          scene.appendChild(p);
+          setTimeout(() => p.remove(), 350);
+          incrementScore(10);
+          this.el.remove();
+          updateAliveCount();
+        }
+      });
+
+      // spawner
+      AFRAME.registerComponent('spawner', {
+        schema: { interval: { type: 'int', default: 1500 }, max: { type: 'int', default: 8 } },
+        init: function () {
+          this.spawnInterval = setInterval(() => this.spawn(), this.data.interval);
+        },
+        spawn: function () {
+          if (document.querySelectorAll('.target').length >= this.data.max) return;
+          const scene = this.el.sceneEl;
+          const x = (Math.random() - 0.5) * 8;
+          const y = 1.0 + Math.random() * 2.0;
+          const z = -6 - Math.random() * 6;
+          const target = document.createElement('a-sphere');
+          target.classList.add('target');
+          target.setAttribute('position', `${x} ${y} ${z}`);
+          target.setAttribute('radius', 0.35 + Math.random() * 0.25);
+          target.setAttribute('color', randomColor());
+          target.setAttribute('target-behavior', `speed: ${0.8 + Math.random() * 0.8}`);
+          scene.appendChild(target);
+          updateAliveCount();
+        },
+        remove: function () { clearInterval(this.spawnInterval); }
+      });
+
+      function randomColor() {
+        const colors = ['#ff3366', '#66ccff', '#66ff88', '#ffcc66', '#cc66ff'];
+        return colors[Math.floor(Math.random() * colors.length)];
+      }
+
+      let score = 0;
+      function incrementScore(n) {
+        score += n;
+        document.getElementById('score').innerText = score;
+      }
+      function updateAliveCount() {
+        const count = document.querySelectorAll('.target').length;
+        document.getElementById('alive').innerText = count;
+      }
+
+      document.addEventListener('DOMContentLoaded', () => updateAliveCount());
+    </script>
+  </a-scene>
+</body>
+</html>
